@@ -1,0 +1,633 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Stockfish Quad-Heatmap Analysis — FastAPI &amp; Lichess Style</title>
+    <!-- Tailwind CSS for styling -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- Chess.js for move validation & FEN parsing -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/chess.js/0.10.3/chess.min.js"></script>
+    <style>
+        :root {
+            --lichess-bg: #161512;
+            --lichess-panel: #262421;
+            --lichess-panel-alt: #1d1b18;
+            --lichess-border: #3c3935;
+            --lichess-text: #bab6b0;
+            --lichess-text-bright: #e6e2dc;
+            --lichess-accent: #629924;
+            --lichess-accent-hover: #72b02a;
+            --lichess-light-sq: #f0d9b5;
+            --lichess-dark-sq: #b58863;
+            --scale: 1;
+        }
+
+        * {
+            box-sizing: border-box;
+        }
+
+        html, body {
+            width: 100vw;
+            height: 100vh;
+            margin: 0;
+            padding: 0;
+            overflow: hidden;
+            background-color: var(--lichess-bg);
+            color: var(--lichess-text);
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Ubuntu, sans-serif;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+        }
+
+        #app-stage {
+            width: 1440px;
+            height: 810px;
+            transform: scale(var(--scale));
+            transform-origin: center center;
+            flex-shrink: 0;
+            display: flex;
+            flex-direction: column;
+            justify-content: space-between;
+            padding: 18px 22px;
+        }
+
+        .lichess-panel {
+            background-color: var(--lichess-panel);
+            border: 1px solid var(--lichess-border);
+        }
+
+        .lichess-subpanel {
+            background-color: var(--lichess-panel-alt);
+            border: 1px solid var(--lichess-border);
+        }
+
+        .sq-light {
+            background-color: var(--lichess-light-sq);
+            color: #b58863;
+        }
+
+        .sq-dark {
+            background-color: var(--lichess-dark-sq);
+            color: #f0d9b5;
+        }
+
+        .btn-lichess-primary {
+            background-color: var(--lichess-accent);
+            color: #ffffff;
+        }
+
+        .btn-lichess-primary:hover:not(:disabled) {
+            background-color: var(--lichess-accent-hover);
+        }
+
+        .btn-lichess-secondary {
+            background-color: #36332f;
+            color: var(--lichess-text-bright);
+            border: 1px solid #4a4640;
+        }
+
+        .btn-lichess-secondary:hover {
+            background-color: #423e39;
+        }
+
+        .heatmap-piece-badge {
+            text-shadow: 0 1px 2px rgba(0, 0, 0, 0.9), 0 0 4px rgba(0, 0, 0, 0.75);
+        }
+    </style>
+</head>
+<body>
+
+    <div id="app-stage" class="lichess-panel rounded-md shadow-2xl">
+        <!-- Header -->
+        <header class="pb-2.5 border-b border-[#3c3935] flex items-center justify-between gap-4">
+            <div class="flex items-baseline gap-3">
+                <h1 class="text-xl font-bold tracking-tight text-[#e6e2dc]">
+                    <span class="text-[#d85050]">Stockfish</span> Quad-Heatmap Analysis
+                </h1>
+                <p class="text-xs text-[#9c968e]">
+                    Powered by Python &amp; FastAPI • Long-Term Strategy (Red) &amp; Tactical Variations (Blue)
+                </p>
+            </div>
+            <span id="status" class="text-xs font-mono text-[#e5a93c] bg-[#1d1b18] border border-[#3c3935] px-3 py-1 rounded">
+                Checking FastAPI backend...
+            </span>
+        </header>
+
+        <!-- Controls bar -->
+        <div class="lichess-subpanel px-3.5 py-2.5 rounded flex items-center justify-between gap-3">
+            <div class="flex items-center gap-2 flex-1">
+                <label for="fen-input" class="text-[11px] text-[#9c968e] uppercase tracking-wider font-semibold whitespace-nowrap">
+                    FEN:
+                </label>
+                <input
+                    id="fen-input"
+                    type="text"
+                    oninput="renderPositionBoard()"
+                    class="w-full bg-[#161512] border border-[#3c3935] rounded px-3 py-1.5 text-xs font-mono text-[#e6e2dc] focus:outline-none focus:border-[#629924]"
+                    value="r1bqk2r/pppp1ppp/2n5/4p3/1bB1n3/5N2/PPPP1PPP/RNBQ1RK1 w kq - 0 7"
+                >
+            </div>
+            <div class="flex items-center gap-2 w-[260px]">
+                <label for="api-url-input" class="text-[11px] text-[#9c968e] uppercase tracking-wider font-semibold whitespace-nowrap">
+                    API:
+                </label>
+                <input
+                    id="api-url-input"
+                    type="text"
+                    onchange="checkBackendHealth()"
+                    class="w-full bg-[#161512] border border-[#3c3935] rounded px-2.5 py-1.5 text-xs font-mono text-[#bab6b0] focus:outline-none focus:border-[#629924]"
+                    value="https://zikkamen.de/chessheatmap"
+                >
+            </div>
+            <div class="flex items-center gap-2">
+                <button
+                    id="flip-btn"
+                    onclick="toggleFlip()"
+                    class="btn-lichess-secondary font-semibold py-1.5 px-3 rounded transition text-xs uppercase tracking-wide whitespace-nowrap"
+                >
+                    Orientation: Black
+                </button>
+                <button
+                    id="analyze-btn"
+                    onclick="startAnalysis()"
+                    class="btn-lichess-primary font-semibold py-1.5 px-4 rounded transition disabled:opacity-45 text-xs uppercase tracking-wide whitespace-nowrap"
+                    disabled
+                >
+                    Analyze Position
+                </button>
+                <button
+                    onclick="resetHeatmaps()"
+                    class="btn-lichess-secondary font-semibold py-1.5 px-3 rounded transition text-xs uppercase tracking-wide whitespace-nowrap"
+                >
+                    Clear
+                </button>
+            </div>
+        </div>
+
+        <!-- 3-Column Layout with Position Board in the Middle -->
+        <div class="grid grid-cols-3 gap-5 items-center justify-items-center flex-1">
+
+            <!-- Left Column: White Heatmaps -->
+            <div class="flex flex-col gap-3.5 w-full items-center justify-center">
+                <div class="flex flex-col items-center lichess-subpanel px-4 py-2.5 rounded w-full max-w-[390px]">
+                    <div class="flex items-center space-x-2 mb-1.5">
+                        <span class="w-2.5 h-2.5 rounded-sm bg-[#ef4444] inline-block"></span>
+                        <h2 class="text-xs font-semibold text-[#f87171]">White: Long-Term Strategy (Line 1)</h2>
+                    </div>
+                    <div id="board-white-red" class="relative w-[248px] h-[248px] grid grid-cols-8 grid-rows-8 border-2 border-[#4a4640] rounded-sm overflow-hidden shadow-md"></div>
+                    <span class="text-[10px] text-[#8f8981] mt-1">Most likely piece where heatmap color is visible</span>
+                </div>
+
+                <div class="flex flex-col items-center lichess-subpanel px-4 py-2.5 rounded w-full max-w-[390px]">
+                    <div class="flex items-center space-x-2 mb-1.5">
+                        <span class="w-2.5 h-2.5 rounded-sm bg-[#3b82f6] inline-block"></span>
+                        <h2 class="text-xs font-semibold text-[#60a5fa]">White: Tactical Variations (Lines 2–5)</h2>
+                    </div>
+                    <div id="board-white-blue" class="relative w-[248px] h-[248px] grid grid-cols-8 grid-rows-8 border-2 border-[#4a4640] rounded-sm overflow-hidden shadow-md"></div>
+                    <span class="text-[10px] text-[#8f8981] mt-1">Most likely piece where heatmap color is visible</span>
+                </div>
+            </div>
+
+            <!-- Center Column: Current Position Board -->
+            <div class="flex flex-col items-center lichess-subpanel p-4 rounded w-full max-w-[460px] shadow-lg">
+                <div class="flex items-center justify-between w-full mb-2.5 px-1">
+                    <div class="flex items-center space-x-2">
+                        <span class="w-2.5 h-2.5 rounded-full bg-[#629924] inline-block"></span>
+                        <h2 class="text-base font-bold text-[#e6e2dc]">Board</h2>
+                    </div>
+                    <span id="turn-indicator" class="text-xs font-mono text-[#bab6b0] bg-[#262421] border border-[#3c3935] px-2.5 py-0.5 rounded">
+                        White to move
+                    </span>
+                </div>
+                <div id="board-position" class="relative w-[416px] h-[416px] grid grid-cols-8 grid-rows-8 border-2 border-[#4a4640] rounded-sm overflow-hidden shadow-lg"></div>
+                <p class="text-[11px] text-[#8f8981] mt-2">Live FEN board synced with orientation toggle</p>
+            </div>
+
+            <!-- Right Column: Black Heatmaps -->
+            <div class="flex flex-col gap-3.5 w-full items-center justify-center">
+                <div class="flex flex-col items-center lichess-subpanel px-4 py-2.5 rounded w-full max-w-[390px]">
+                    <div class="flex items-center space-x-2 mb-1.5">
+                        <span class="w-2.5 h-2.5 rounded-sm bg-[#ef4444] inline-block"></span>
+                        <h2 class="text-xs font-semibold text-[#f87171]">Black: Long-Term Strategy (Line 1)</h2>
+                    </div>
+                    <div id="board-black-red" class="relative w-[248px] h-[248px] grid grid-cols-8 grid-rows-8 border-2 border-[#4a4640] rounded-sm overflow-hidden shadow-md"></div>
+                    <span class="text-[10px] text-[#8f8981] mt-1">Most likely piece where heatmap color is visible</span>
+                </div>
+
+                <div class="flex flex-col items-center lichess-subpanel px-4 py-2.5 rounded w-full max-w-[390px]">
+                    <div class="flex items-center space-x-2 mb-1.5">
+                        <span class="w-2.5 h-2.5 rounded-sm bg-[#3b82f6] inline-block"></span>
+                        <h2 class="text-xs font-semibold text-[#60a5fa]">Black: Tactical Variations (Lines 2–5)</h2>
+                    </div>
+                    <div id="board-black-blue" class="relative w-[248px] h-[248px] grid grid-cols-8 grid-rows-8 border-2 border-[#4a4640] rounded-sm overflow-hidden shadow-md"></div>
+                    <span class="text-[10px] text-[#8f8981] mt-1">Most likely piece where heatmap color is visible</span>
+                </div>
+            </div>
+
+        </div>
+    </div>
+
+    <script>
+        const STAGE_WIDTH = 1440;
+        const STAGE_HEIGHT = 810;
+        const COLOR_VISIBILITY_THRESHOLD = 0.12;
+        const ANALYSIS_DEPTH = 16;
+        const MULTIPV_COUNT = 5;
+
+        function updateViewportScale() {
+            const scaleX = window.innerWidth / STAGE_WIDTH;
+            const scaleY = window.innerHeight / STAGE_HEIGHT;
+            const scale = Math.min(scaleX, scaleY);
+            document.documentElement.style.setProperty('--scale', scale);
+        }
+
+        window.addEventListener('resize', updateViewportScale);
+        updateViewportScale();
+
+        const files = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h'];
+        const ranks = ['8', '7', '6', '5', '4', '3', '2', '1'];
+        const pieceGlyphs = {
+            w: { k: '♔', q: '♕', r: '♖', b: '♗', n: '♘', p: '♙' },
+            b: { k: '♚', q: '♛', r: '♜', b: '♝', n: '♞', p: '♟' }
+        };
+
+        let isFlippedForBlack = true;
+
+        let whiteRedMap = {};
+        let blackRedMap = {};
+        let whiteBlueMap = {};
+        let blackBlueMap = {};
+
+        let whiteRedPieces = {};
+        let blackRedPieces = {};
+        let whiteBluePieces = {};
+        let blackBluePieces = {};
+
+        function getApiBaseUrl() {
+            return document.getElementById('api-url-input').value.trim().replace(/\/+$/, '');
+        }
+
+        function initBoards() {
+            createBoardGrid('board-white-red', 'white-red');
+            createBoardGrid('board-black-red', 'black-red');
+            createBoardGrid('board-white-blue', 'white-blue');
+            createBoardGrid('board-black-blue', 'black-blue');
+            createPositionBoardGrid();
+            updateFlipButton();
+            renderPositionBoard();
+        }
+
+        function updateFlipButton() {
+            const btn = document.getElementById('flip-btn');
+            if (btn) {
+                btn.innerText = isFlippedForBlack ? 'Orientation: Black' : 'Orientation: White';
+            }
+        }
+
+        function toggleFlip() {
+            isFlippedForBlack = !isFlippedForBlack;
+            initBoards();
+            renderHeatmaps();
+        }
+
+        function getOrderedSquares() {
+            const displayRanks = isFlippedForBlack ? [...ranks].reverse() : ranks;
+            const displayFiles = isFlippedForBlack ? [...files].reverse() : files;
+            const ordered = [];
+
+            for (let r = 0; r < 8; r++) {
+                for (let f = 0; f < 8; f++) {
+                    const rankChar = displayRanks[r];
+                    const fileChar = displayFiles[f];
+                    const actualRankIdx = ranks.indexOf(rankChar);
+                    const actualFileIdx = files.indexOf(fileChar);
+                    const isDark = (actualRankIdx + actualFileIdx) % 2 === 1;
+                    ordered.push({
+                        square: fileChar + rankChar,
+                        isDark
+                    });
+                }
+            }
+            return ordered;
+        }
+
+        function createBoardGrid(containerId, keyName) {
+            const container = document.getElementById(containerId);
+            container.innerHTML = '';
+
+            getOrderedSquares().forEach(({ square, isDark }) => {
+                const sqDiv = document.createElement('div');
+                sqDiv.className = `relative flex items-center justify-center text-xs font-bold select-none ${isDark ? 'sq-dark' : 'sq-light'}`;
+                sqDiv.innerHTML = `
+                    <span class="absolute bottom-0.5 right-1 text-[9px] font-semibold opacity-75">${square}</span>
+                    <div id="overlay-${keyName}-${square}" class="absolute inset-0 transition-all duration-300 pointer-events-none"></div>
+                    <span id="piece-overlay-${keyName}-${square}" class="relative z-10 text-base leading-none pointer-events-none"></span>
+                `;
+                container.appendChild(sqDiv);
+            });
+        }
+
+        function createPositionBoardGrid() {
+            const container = document.getElementById('board-position');
+            container.innerHTML = '';
+
+            getOrderedSquares().forEach(({ square, isDark }) => {
+                const sqDiv = document.createElement('div');
+                sqDiv.className = `relative flex items-center justify-center select-none ${isDark ? 'sq-dark' : 'sq-light'}`;
+                sqDiv.innerHTML = `
+                    <span class="absolute bottom-0.5 right-1 text-[10px] font-semibold opacity-75">${square}</span>
+                    <span id="piece-pos-${square}" class="text-4xl leading-none z-10"></span>
+                `;
+                container.appendChild(sqDiv);
+            });
+        }
+
+        function renderPositionBoard() {
+            const fenInput = document.getElementById('fen-input').value.trim();
+            const turnEl = document.getElementById('turn-indicator');
+
+            files.forEach(f => {
+                ranks.forEach(r => {
+                    const el = document.getElementById(`piece-pos-${f}${r}`);
+                    if (el) el.textContent = '';
+                });
+            });
+
+            try {
+                const chess = new Chess(fenInput);
+                const board = chess.board();
+                for (let r = 0; r < 8; r++) {
+                    for (let f = 0; f < 8; f++) {
+                        const piece = board[r][f];
+                        if (piece) {
+                            const sq = files[f] + ranks[r];
+                            const el = document.getElementById(`piece-pos-${sq}`);
+                            if (el) {
+                                el.textContent = pieceGlyphs[piece.color][piece.type];
+                                el.className = `text-4xl leading-none z-10 ${piece.color === 'w' ? 'text-white drop-shadow-[0_1.5px_2px_rgba(0,0,0,0.85)]' : 'text-[#161512] drop-shadow-[0_1px_0_rgba(255,255,255,0.45)]'}`;
+                            }
+                        }
+                    }
+                }
+                if (turnEl) {
+                    turnEl.textContent = `${chess.turn() === 'w' ? 'White' : 'Black'} to move`;
+                }
+            } catch (err) {
+                if (turnEl) {
+                    turnEl.textContent = 'Invalid FEN';
+                }
+            }
+        }
+
+        function recordPieceScore(pieceMap, sq, piece, score) {
+            if (!piece || !piece.color || !piece.type) return;
+            const key = `${piece.color}:${piece.type}`;
+            if (!pieceMap[sq]) pieceMap[sq] = {};
+            pieceMap[sq][key] = (pieceMap[sq][key] || 0) + score;
+        }
+
+        function getMostLikelyPiece(pieceMap, sq) {
+            const counts = pieceMap[sq];
+            if (!counts) return null;
+            let bestKey = null;
+            let bestScore = -1;
+            for (const [key, score] of Object.entries(counts)) {
+                if (score > bestScore) {
+                    bestScore = score;
+                    bestKey = key;
+                }
+            }
+            if (!bestKey) return null;
+            const [color, type] = bestKey.split(':');
+            return { color, type, glyph: pieceGlyphs[color]?.[type] || '' };
+        }
+
+        async function checkBackendHealth() {
+            const statusEl = document.getElementById('status');
+            const analyzeBtn = document.getElementById('analyze-btn');
+            const baseUrl = getApiBaseUrl();
+
+            try {
+                statusEl.innerText = 'Connecting to FastAPI Stockfish...';
+                const res = await fetch(`${baseUrl}/health`);
+                if (!res.ok) throw new Error(`HTTP ${res.status}`);
+                const data = await res.json();
+
+                if (data.stockfish_available) {
+                    statusEl.innerText = 'FastAPI & Stockfish Ready';
+                    analyzeBtn.disabled = false;
+                } else {
+                    statusEl.innerText = 'FastAPI online, Stockfish binary not found';
+                    analyzeBtn.disabled = true;
+                }
+            } catch (err) {
+                statusEl.innerText = `Backend unreachable (${baseUrl})`;
+                analyzeBtn.disabled = true;
+            }
+        }
+
+        function ingestPvLine(fen, pvIdx, moves) {
+            const tempChess = new Chess(fen);
+
+            moves.forEach((moveStr, index) => {
+                try {
+                    const isWhiteTurn = tempChess.turn() === 'w';
+                    const fromSq = moveStr.substring(0, 2);
+                    const toSq = moveStr.substring(2, 4);
+                    const movingPiece = tempChess.get(fromSq);
+
+                    const moveObj = tempChess.move({
+                        from: fromSq,
+                        to: toSq,
+                        promotion: moveStr.substring(4, 5) || 'q'
+                    });
+
+                    if (moveObj) {
+                        const arrivingPiece = tempChess.get(moveObj.to) || movingPiece;
+                        const weight = Math.max(1, 5 - index);
+
+                        if (pvIdx === 1) {
+                            const fromWeight = weight;
+                            const toWeight = weight * 1.5;
+                            if (isWhiteTurn) {
+                                whiteRedMap[moveObj.from] = (whiteRedMap[moveObj.from] || 0) + fromWeight;
+                                whiteRedMap[moveObj.to] = (whiteRedMap[moveObj.to] || 0) + toWeight;
+                                recordPieceScore(whiteRedPieces, moveObj.from, movingPiece, fromWeight);
+                                recordPieceScore(whiteRedPieces, moveObj.to, arrivingPiece, toWeight);
+                            } else {
+                                blackRedMap[moveObj.from] = (blackRedMap[moveObj.from] || 0) + fromWeight;
+                                blackRedMap[moveObj.to] = (blackRedMap[moveObj.to] || 0) + toWeight;
+                                recordPieceScore(blackRedPieces, moveObj.from, movingPiece, fromWeight);
+                                recordPieceScore(blackRedPieces, moveObj.to, arrivingPiece, toWeight);
+                            }
+                        } else {
+                            const fromWeight = weight * pvIdx;
+                            const toWeight = weight * 1.5 * pvIdx;
+                            if (isWhiteTurn) {
+                                whiteBlueMap[moveObj.from] = (whiteBlueMap[moveObj.from] || 0) + fromWeight;
+                                whiteBlueMap[moveObj.to] = (whiteBlueMap[moveObj.to] || 0) + toWeight;
+                                recordPieceScore(whiteBluePieces, moveObj.from, movingPiece, fromWeight);
+                                recordPieceScore(whiteBluePieces, moveObj.to, arrivingPiece, toWeight);
+                            } else {
+                                blackBlueMap[moveObj.from] = (blackBlueMap[moveObj.from] || 0) + fromWeight;
+                                blackBlueMap[moveObj.to] = (blackBlueMap[moveObj.to] || 0) + toWeight;
+                                recordPieceScore(blackBluePieces, moveObj.from, movingPiece, fromWeight);
+                                recordPieceScore(blackBluePieces, moveObj.to, arrivingPiece, toWeight);
+                            }
+                        }
+                    }
+                } catch (err) {}
+            });
+        }
+
+        async function startAnalysis() {
+            const fenInput = document.getElementById('fen-input').value.trim();
+            const statusEl = document.getElementById('status');
+            const analyzeBtn = document.getElementById('analyze-btn');
+            const baseUrl = getApiBaseUrl();
+
+            try {
+                new Chess(fenInput);
+            } catch (err) {
+                alert('Invalid FEN string!');
+                return;
+            }
+
+            renderPositionBoard();
+            resetHeatmaps();
+
+            statusEl.innerText = `Analyzing via FastAPI (depth ${ANALYSIS_DEPTH}, MultiPV ${MULTIPV_COUNT})...`;
+            analyzeBtn.disabled = true;
+
+            try {
+                const response = await fetch(`${baseUrl}/analyze`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        fen: fenInput,
+                        depth: ANALYSIS_DEPTH,
+                        multipv: MULTIPV_COUNT
+                    })
+                });
+
+                if (!response.ok) {
+                    const errBody = await response.json().catch(() => ({}));
+                    throw new Error(errBody.detail || `HTTP ${response.status}`);
+                }
+
+                const data = await response.json();
+                (data.lines || []).forEach((line, idx) => {
+                    const pvIdx = line.multipv || (idx + 1);
+                    ingestPvLine(fenInput, pvIdx, line.moves || []);
+                });
+
+                renderHeatmaps();
+                statusEl.innerText = `Analysis complete (${(data.lines || []).length} lines)`;
+            } catch (err) {
+                statusEl.innerText = `Analysis error: ${err.message}`;
+                console.error(err);
+            } finally {
+                analyzeBtn.disabled = false;
+            }
+        }
+
+        function resetHeatmaps() {
+            whiteRedMap = {};
+            blackRedMap = {};
+            whiteBlueMap = {};
+            blackBlueMap = {};
+
+            whiteRedPieces = {};
+            blackRedPieces = {};
+            whiteBluePieces = {};
+            blackBluePieces = {};
+
+            files.forEach(f => {
+                ranks.forEach(r => {
+                    ['white-red', 'black-red', 'white-blue', 'black-blue'].forEach(key => {
+                        const overlay = document.getElementById(`overlay-${key}-${f}${r}`);
+                        const pieceEl = document.getElementById(`piece-overlay-${key}-${f}${r}`);
+                        if (overlay) overlay.style.backgroundColor = 'transparent';
+                        if (pieceEl) {
+                            pieceEl.textContent = '';
+                            pieceEl.className = 'relative z-10 text-base leading-none pointer-events-none';
+                        }
+                    });
+                });
+            });
+        }
+
+        function renderThresholdPieceOverlay(keyName, sq, intensity, pieceMap) {
+            const el = document.getElementById(`piece-overlay-${keyName}-${sq}`);
+            if (!el) return;
+
+            if (intensity >= COLOR_VISIBILITY_THRESHOLD) {
+                const bestPiece = getMostLikelyPiece(pieceMap, sq);
+                if (bestPiece) {
+                    el.textContent = bestPiece.glyph;
+                    const colorClass = bestPiece.color === 'w'
+                        ? 'text-white'
+                        : 'text-[#161512]';
+                    el.className = `relative z-10 text-lg leading-none pointer-events-none font-bold heatmap-piece-badge ${colorClass}`;
+                    return;
+                }
+            }
+
+            el.textContent = '';
+            el.className = 'relative z-10 text-base leading-none pointer-events-none';
+        }
+
+        function renderHeatmaps() {
+            let maxWhiteRed = Math.max(...Object.values(whiteRedMap), 1);
+            let maxBlackRed = Math.max(...Object.values(blackRedMap), 1);
+            let maxWhiteBlue = Math.max(...Object.values(whiteBlueMap), 1);
+            let maxBlackBlue = Math.max(...Object.values(blackBlueMap), 1);
+
+            files.forEach(f => {
+                ranks.forEach(r => {
+                    let sq = f + r;
+
+                    let wrVal = whiteRedMap[sq] || 0;
+                    let wrIntensity = wrVal > 0 ? Math.min(1, wrVal / maxWhiteRed) : 0;
+                    let wrOverlay = document.getElementById(`overlay-white-red-${sq}`);
+                    if (wrOverlay) {
+                        wrOverlay.style.backgroundColor = wrVal > 0 ? `rgba(239, 68, 68, ${wrIntensity * 0.85})` : 'transparent';
+                    }
+                    renderThresholdPieceOverlay('white-red', sq, wrIntensity, whiteRedPieces);
+
+                    let brVal = blackRedMap[sq] || 0;
+                    let brIntensity = brVal > 0 ? Math.min(1, brVal / maxBlackRed) : 0;
+                    let brOverlay = document.getElementById(`overlay-black-red-${sq}`);
+                    if (brOverlay) {
+                        brOverlay.style.backgroundColor = brVal > 0 ? `rgba(239, 68, 68, ${brIntensity * 0.85})` : 'transparent';
+                    }
+                    renderThresholdPieceOverlay('black-red', sq, brIntensity, blackRedPieces);
+
+                    let wbVal = whiteBlueMap[sq] || 0;
+                    let wbIntensity = wbVal > 0 ? Math.min(1, wbVal / maxWhiteBlue) : 0;
+                    let wbOverlay = document.getElementById(`overlay-white-blue-${sq}`);
+                    if (wbOverlay) {
+                        wbOverlay.style.backgroundColor = wbVal > 0 ? `rgba(59, 130, 246, ${wbIntensity * 0.85})` : 'transparent';
+                    }
+                    renderThresholdPieceOverlay('white-blue', sq, wbIntensity, whiteBluePieces);
+
+                    let bbVal = blackBlueMap[sq] || 0;
+                    let bbIntensity = bbVal > 0 ? Math.min(1, bbVal / maxBlackBlue) : 0;
+                    let bbOverlay = document.getElementById(`overlay-black-blue-${sq}`);
+                    if (bbOverlay) {
+                        bbOverlay.style.backgroundColor = bbVal > 0 ? `rgba(59, 130, 246, ${bbIntensity * 0.85})` : 'transparent';
+                    }
+                    renderThresholdPieceOverlay('black-blue', sq, bbIntensity, blackBluePieces);
+                });
+            });
+        }
+
+        window.onload = () => {
+            initBoards();
+            checkBackendHealth();
+        };
+    </script>
+</body>
+</html>
